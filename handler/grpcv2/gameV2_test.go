@@ -125,8 +125,6 @@ func startRPC(t *testing.T, f *transportFixture) *pb.Snapshot {
 		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	for _, ctx := range f.contexts {
 		v, err = f.client.Ready(ctx, &pb.GameRequest{MatchId: v.State.MatchId})
 		if err != nil {
 			t.Fatal(err)

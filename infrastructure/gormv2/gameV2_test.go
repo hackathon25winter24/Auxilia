@@ -82,6 +82,52 @@ func active(t *testing.T, s *Store, ids [2]string, room uint32) *View {
 	}
 	return v
 }
+func TestPlayersConfirmFormationsIndependently(t *testing.T) {
+	s, players, room := testStore(t)
+	ctx := context.Background()
+	v, err := s.Create(ctx, room, players[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := v.Match.ID
+	selectTeam := func(player string, team []string) *View {
+		t.Helper()
+		result, err := s.Select(ctx, match, player, team)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	ready := func(player string) *View {
+		t.Helper()
+		result, err := s.Ready(ctx, match, player)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	first, second := players[1], players[0]
+	team := []string{"zina", "jude", "dana"}
+	selectTeam(first, team)
+	if ready(first).State.Started {
+		t.Fatal("started before both players confirmed")
+	}
+	if len(selectTeam(first, team).State.ReadyPlayerIDs) != 1 {
+		t.Fatal("identical submission cleared ready")
+	}
+	if len(selectTeam(first, []string{"chiyo", "jude", "dana"}).State.ReadyPlayerIDs) != 0 {
+		t.Fatal("changed formation remained confirmed")
+	}
+	ready(first)
+	v = selectTeam(second, team)
+	if len(v.State.ReadyPlayerIDs) != 1 || v.State.ReadyPlayerIDs[0] != first {
+		t.Fatal("second selection cleared first player's ready")
+	}
+	if !ready(second).State.Started {
+		t.Fatal("second confirmation did not start battle")
+	}
+}
+
 func TestAtomicCreationSelectionAndParticipantChecks(t *testing.T) {
 	s, ids, room := testStore(t)
 	ctx := context.Background()

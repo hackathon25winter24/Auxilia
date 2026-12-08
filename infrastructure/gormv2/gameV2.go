@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	game "auxilia/domain/gamev2"
@@ -244,10 +245,17 @@ func (s *Store) Select(ctx context.Context, id, player string, ids []string) (*V
 			return ErrPrecondition
 		}
 		i := side(v.State, player)
+		formationChanged := !slices.Equal(v.Selections[i], ids)
+		ready := v.State.ReadyPlayerIDs
 		v.Selections[i] = append([]string(nil), ids...)
 		rev := v.State.Revision
 		events := v.State.Events
 		v.State = game.NewPendingState(id, v.State.Players, v.Selections)
+		for _, readyPlayer := range ready {
+			if readyPlayer != player || !formationChanged {
+				v.State.ReadyPlayerIDs = append(v.State.ReadyPlayerIDs, readyPlayer)
+			}
+		}
 		v.State.Revision = rev + 1
 		v.State.LastEvent = game.Event{Sequence: rev + 1, Type: "SELECTION_CHANGED", Text: "編成を登録しました"}
 		v.State.Events = append(events, v.State.LastEvent)
@@ -259,7 +267,7 @@ func (s *Store) Ready(ctx context.Context, id, player string) (*View, error) {
 		if v.State.Finished {
 			return ErrPrecondition
 		}
-		if len(v.Selections[0]) != 3 || len(v.Selections[1]) != 3 {
+		if len(v.Selections[side(v.State, player)]) != 3 {
 			return ErrPrecondition
 		}
 		return v.State.Ready(player)
