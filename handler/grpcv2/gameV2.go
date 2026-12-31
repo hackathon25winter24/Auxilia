@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"os"
 	"strings"
 	"time"
 
@@ -142,6 +143,17 @@ func (h *Handler) CreateGame(ctx context.Context, r *pb.CreateGameRequest) (*pb.
 		return nil, err
 	}
 	return snapshot(h.Store.Create(ctx, r.RoomId, id))
+}
+
+func (h *Handler) CreateTestGame(ctx context.Context, r *pb.TestGameRequest) (*pb.Snapshot, error) {
+	if !strings.EqualFold(os.Getenv("AUXILIA_ENABLE_TEST_MODE"), "true") {
+		return nil, status.Error(codes.PermissionDenied, "test mode is disabled")
+	}
+	id, err := h.player(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return snapshot(h.Store.CreateTest(ctx, id, r.GetLeftDefinitionIds(), r.GetRightDefinitionIds()))
 }
 
 func (h *Handler) GetRoomGame(ctx context.Context, r *pb.CreateGameRequest) (*pb.Snapshot, error) {

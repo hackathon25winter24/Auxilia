@@ -30,6 +30,7 @@ services:
       NS_MARIADB_USER: auxilia_local
       NS_MARIADB_PASSWORD: local_dev_password
       PORT: "8080"
+      AUXILIA_ENABLE_TEST_MODE: "true"
     depends_on:
       db:
         condition: service_healthy
