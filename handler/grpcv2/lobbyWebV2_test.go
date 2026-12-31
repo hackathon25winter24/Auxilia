@@ -5,12 +5,10 @@ import (
 	pb "auxilia/pb/v2"
 	"bytes"
 	"encoding/binary"
-	"github.com/improbable-eng/grpc-web/go/grpcweb"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 )
 
@@ -21,8 +19,7 @@ func TestLobbyGRPCWebWatchAndLegacyMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(grpcweb.WrapServer(f.server, grpcweb.WithOriginFunc(func(string) bool { return true })))
-	defer server.Close()
+	client := grpcWebClient(t, f.server)
 	raw, err := proto.Marshal(&pb.LobbyRequest{RoomId: initial.RoomId})
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +27,7 @@ func TestLobbyGRPCWebWatchAndLegacyMutation(t *testing.T) {
 	frame := make([]byte, 5+len(raw))
 	binary.BigEndian.PutUint32(frame[1:5], uint32(len(raw)))
 	copy(frame[5:], raw)
-	req, err := http.NewRequestWithContext(f.contexts[0], "POST", server.URL+"/game.network.v2.LobbyServiceV2/WatchRoom", bytes.NewReader(frame))
+	req, err := http.NewRequestWithContext(f.contexts[0], "POST", "http://grpc-web.test/game.network.v2.LobbyServiceV2/WatchRoom", bytes.NewReader(frame))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +35,7 @@ func TestLobbyGRPCWebWatchAndLegacyMutation(t *testing.T) {
 	req.Header.Set("Authorization", md.Get("authorization")[0])
 	req.Header.Set("Content-Type", "application/grpc-web+proto")
 	req.Header.Set("X-Grpc-Web", "1")
-	response, err := http.DefaultClient.Do(req)
+	response, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

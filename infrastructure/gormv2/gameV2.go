@@ -85,6 +85,10 @@ func decode(m Match) (*View, error) {
 	return v, nil
 }
 func side(st *game.State, player string) int {
+	// Test matches grant access through TestOwnerID.
+	if st.TestOwnerID != "" {
+		return -1
+	}
 	for i, p := range st.Players {
 		if p.ID == player {
 			return i
@@ -93,7 +97,11 @@ func side(st *game.State, player string) int {
 	return -1
 }
 
-// Room lock precedes match lock in every mutating path, including the scheduler.
+func isTestOwner(st *game.State, player string) bool {
+	return st != nil && st.TestOwnerID != "" && st.TestOwnerID == player
+}
+
+// When a match has a room, the room lock precedes the match lock.
 func (s *Store) locked(ctx context.Context, id string, fn func(*gorm.DB, *View) error) error {
 	// Lookup outside the transaction: an ordinary read inside would establish an
 	// InnoDB REPEATABLE READ snapshot before waiting for the room lock, hiding
@@ -103,10 +111,13 @@ func (s *Store) locked(ctx context.Context, id string, fn func(*gorm.DB, *View) 
 		return err
 	}
 	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var room model.RoomMatch
-		roomErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&room, "id = ?", hint.RoomID).Error
-		if roomErr != nil && !errors.Is(roomErr, gorm.ErrRecordNotFound) {
-			return roomErr
+		var roomErr error
+		if hint.RoomID != 0 {
+			var room model.RoomMatch
+			roomErr = tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&room, "id = ?", hint.RoomID).Error
+			if roomErr != nil && !errors.Is(roomErr, gorm.ErrRecordNotFound) {
+				return roomErr
+			}
 		}
 		var m Match
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&m, "id = ?", id).Error; err != nil {
@@ -178,15 +189,7 @@ func (s *Store) Create(ctx context.Context, roomID uint32, player string) (*View
 		}
 		id := uuid.NewString()
 		st := game.NewPendingState(id, players, [2][]string{})
-		v := &View{Match: Match{ID: id, RoomID: roomID, SelectionsJSON: "[null,null]"}, State: st}
-		raw, e := json.Marshal(st)
-		if e != nil {
-			return e
-		}
-		v.Match.StateJSON = string(raw)
-		if err := tx.Create(&v.Match).Error; err != nil {
-			return err
-		}
+		v := &View{Match: Match{ID: id, RoomID: roomID}, State: st}
 		if err := tx.Model(&room).Update("is_gaming", true).Error; err != nil {
 			return err
 		}
@@ -198,6 +201,35 @@ func (s *Store) Create(ctx context.Context, roomID uint32, player string) (*View
 	})
 	return result, err
 }
+
+func (s *Store) CreateTest(ctx context.Context, ownerID string, leftIDs, rightIDs []string) (*View, error) {
+	left, err := canonicalSelection(leftIDs)
+	if err != nil {
+		return nil, err
+	}
+	right, err := canonicalSelection(rightIDs)
+	if err != nil {
+		return nil, err
+	}
+	var owner model.User
+	if err := s.DB.WithContext(ctx).First(&owner, "id = ?", ownerID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	name := owner.Name
+	if name == "" {
+		name = "tester"
+	}
+	selections := [2][]string{left, right}
+	state := game.NewTestStateWithSelections(uuid.NewString(), ownerID, name, selections)
+	v := &View{Match: Match{ID: state.MatchID, Started: true}, State: state, Selections: selections}
+	if err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.save(tx, v, ownerID, "CREATED", "", "")
+	}); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
 func (s *Store) Read(ctx context.Context, id, player string) (*View, error) {
 	var m Match
 	if err := s.DB.WithContext(ctx).First(&m, "id = ?", id).Error; err != nil {
@@ -207,13 +239,13 @@ func (s *Store) Read(ctx context.Context, id, player string) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
-	if side(v.State, player) < 0 {
-		var n int64
-		if err := s.DB.WithContext(ctx).Model(&model.Room{}).Where("room_id = ? AND user_id = ?", m.RoomID, player).Count(&n).Error; err != nil {
-			return nil, err
-		}
-		if n == 0 {
+	if v.State.TestOwnerID != "" {
+		if !isTestOwner(v.State, player) {
 			return nil, ErrForbidden
+		}
+	} else if side(v.State, player) < 0 {
+		if err := lobbyMember(s.DB.WithContext(ctx), m.RoomID, player); err != nil {
+			return nil, err
 		}
 	}
 	v.State.ServerTime = time.Now().UTC()
@@ -227,27 +259,36 @@ func (s *Store) RoomGame(ctx context.Context, roomID uint32, player string) (*Vi
 	}
 	return s.Read(ctx, m.ID, player)
 }
-func (s *Store) Select(ctx context.Context, id, player string, ids []string) (*View, error) {
+func canonicalSelection(ids []string) ([]string, error) {
 	if len(ids) != 3 {
 		return nil, game.ErrInvalidAction
 	}
+	canonical := make([]string, len(ids))
 	seen := map[string]bool{}
 	for i, id := range ids {
 		id = game.CanonicalCharacterID(id)
 		if _, ok := game.Definition(id); !ok || seen[id] {
 			return nil, game.ErrInvalidAction
 		}
-		ids[i] = id
+		canonical[i] = id
 		seen[id] = true
+	}
+	return canonical, nil
+}
+
+func (s *Store) Select(ctx context.Context, id, player string, ids []string) (*View, error) {
+	selection, err := canonicalSelection(ids)
+	if err != nil {
+		return nil, err
 	}
 	return s.change(ctx, id, player, "SELECT", func(v *View) error {
 		if v.State.Started || v.State.Finished {
 			return ErrPrecondition
 		}
 		i := side(v.State, player)
-		formationChanged := !slices.Equal(v.Selections[i], ids)
+		formationChanged := !slices.Equal(v.Selections[i], selection)
 		ready := v.State.ReadyPlayerIDs
-		v.Selections[i] = append([]string(nil), ids...)
+		v.Selections[i] = selection
 		rev := v.State.Revision
 		events := v.State.Events
 		v.State = game.NewPendingState(id, v.State.Players, v.Selections)
@@ -319,7 +360,8 @@ func (s *Store) Apply(ctx context.Context, id, player, kind string, c game.Comma
 	var result *View
 	var actionErr error
 	err := s.locked(ctx, id, func(tx *gorm.DB, v *View) error {
-		if side(v.State, player) < 0 {
+		testOwner := isTestOwner(v.State, player)
+		if side(v.State, player) < 0 && !testOwner {
 			return ErrForbidden
 		}
 		// Expiry is committed even when the submitted action is stale or invalid.
@@ -339,16 +381,21 @@ func (s *Store) Apply(ctx context.Context, id, player, kind string, c game.Comma
 			return err
 		}
 		before := v.Match.StateJSON
-		trace := game.StartPresentation(v.State, player, kind, &c)
+		actor := v.State.ControlledPlayer(player)
+		trace := game.StartPresentation(v.State, actor, kind, &c)
 		switch kind {
 		case "MOVE":
-			actionErr = v.State.ApplyMove(player, c)
+			actionErr = v.State.ApplyMove(actor, c)
 		case "ATTACK":
-			actionErr = v.State.ApplyAttack(player, c)
+			actionErr = v.State.ApplyAttack(actor, c)
 		case "END_TURN":
-			actionErr = v.State.EndTurn(player, c.ExpectedRevision)
+			actionErr = v.State.EndTurn(actor, c.ExpectedRevision)
 		case "SURRENDER":
-			actionErr = v.State.Surrender(player, c.ExpectedRevision)
+			if testOwner {
+				actionErr = v.State.EndTest(player, c.ExpectedRevision)
+			} else {
+				actionErr = v.State.Surrender(player, c.ExpectedRevision)
+			}
 		default:
 			actionErr = game.ErrInvalidAction
 		}
@@ -373,16 +420,18 @@ func (s *Store) Apply(ctx context.Context, id, player, kind string, c game.Comma
 }
 func (s *Store) save(tx *gorm.DB, v *View, player, kind, command, before string) error {
 	if v.State.Finished && !v.Match.Finished {
-		if v.State.Started {
+		if v.State.Started && v.State.TestOwnerID == "" {
 			if err := settle(tx, v); err != nil {
 				return err
 			}
 		}
-		if err := tx.Model(&model.RoomMatch{}).Where("id = ?", v.Match.RoomID).Update("is_gaming", false).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&model.Room{}).Where("room_id = ?", v.Match.RoomID).Update("is_ready", false).Error; err != nil {
-			return err
+		if v.Match.RoomID != 0 {
+			if err := tx.Model(&model.RoomMatch{}).Where("id = ?", v.Match.RoomID).Update("is_gaming", false).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&model.Room{}).Where("room_id = ?", v.Match.RoomID).Update("is_ready", false).Error; err != nil {
+				return err
+			}
 		}
 	}
 	raw, err := json.Marshal(v.State)
@@ -436,8 +485,13 @@ func (s *Store) save(tx *gorm.DB, v *View, player, kind, command, before string)
 	}
 	v.Match.PresentationJSON = string(windowJSON)
 	v.PresentationEvents = nil
-	log := Transition{MatchID: v.Match.ID, Sequence: v.Match.LogSequence, PlayerID: player, ActionType: kind, CommandJSON: command, BeforeJSON: before, AfterJSON: string(raw)}
-	log.PresentationJSON = string(presentation)
+	log := Transition{MatchID: v.Match.ID, Sequence: v.Match.LogSequence, PlayerID: player, ActionType: kind, CommandJSON: command, BeforeJSON: before, AfterJSON: string(raw), PresentationJSON: string(presentation)}
+	if kind == "CREATED" {
+		if err := tx.Create(&v.Match).Error; err != nil {
+			return err
+		}
+		return tx.Create(&log).Error
+	}
 	if err := tx.Create(&log).Error; err != nil {
 		return err
 	}

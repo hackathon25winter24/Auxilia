@@ -106,8 +106,12 @@ func NewState(id string, players [2]Player, selections [2][]string) *State {
 }
 
 func NewTestState(id, ownerID, name string, selection []string) *State {
+	return NewTestStateWithSelections(id, ownerID, name, [2][]string{selection, selection})
+}
+
+func NewTestStateWithSelections(id, ownerID, name string, selections [2][]string) *State {
 	players := [2]Player{{ID: name + "1", Name: name + "1"}, {ID: name + "2", Name: name + "2"}}
-	s := NewState(id, players, [2][]string{selection, selection})
+	s := NewState(id, players, selections)
 	s.TestOwnerID = ownerID
 	return s
 }

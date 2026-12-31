@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -223,12 +222,29 @@ func TestStateRoundTripPreservesEveryEngineField(t *testing.T) {
 		t.Fatal("state lost fields")
 	}
 }
+
+func grpcWebClient(t *testing.T, server *grpc.Server) *http.Client {
+	t.Helper()
+	listener := bufconn.Listen(1024 * 1024)
+	web := &http.Server{Handler: grpcweb.WrapServer(server, grpcweb.WithOriginFunc(func(string) bool { return true }))}
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return listener.DialContext(ctx)
+		},
+	}}
+	go web.Serve(listener)
+	t.Cleanup(func() {
+		client.CloseIdleConnections()
+		web.Close()
+		listener.Close()
+	})
+	return client
+}
+
 func TestGRPCWebUnaryAndServerStream(t *testing.T) {
 	f := transport(t)
 	v := startRPC(t, f)
-	wrapped := grpcweb.WrapServer(f.server, grpcweb.WithOriginFunc(func(string) bool { return true }))
-	server := httptest.NewServer(wrapped)
-	defer server.Close()
+	client := grpcWebClient(t, f.server)
 	md, _ := metadata.FromOutgoingContext(f.contexts[0])
 	token := md.Get("authorization")[0]
 	call := func(method string, message proto.Message) *http.Response {
@@ -240,14 +256,14 @@ func TestGRPCWebUnaryAndServerStream(t *testing.T) {
 		frame := make([]byte, 5+len(raw))
 		binary.BigEndian.PutUint32(frame[1:5], uint32(len(raw)))
 		copy(frame[5:], raw)
-		req, err := http.NewRequestWithContext(f.contexts[0], "POST", server.URL+"/game.network.v2.BattleServiceV2/"+method, bytes.NewReader(frame))
+		req, err := http.NewRequestWithContext(f.contexts[0], "POST", "http://grpc-web.test/game.network.v2.BattleServiceV2/"+method, bytes.NewReader(frame))
 		if err != nil {
 			t.Fatal(err)
 		}
 		req.Header.Set("Content-Type", "application/grpc-web+proto")
 		req.Header.Set("X-Grpc-Web", "1")
 		req.Header.Set("Authorization", token)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}

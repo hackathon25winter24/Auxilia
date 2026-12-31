@@ -8,6 +8,7 @@ service BattleServiceV2 {
   rpc Login(LoginRequest) returns (LoginResponse);
   rpc GetDefinitions(Empty) returns (DefinitionsResponse);
   rpc CreateGame(CreateGameRequest) returns (Snapshot);
+  rpc CreateTestGame(TestGameRequest) returns (Snapshot);
   rpc GetRoomGame(CreateGameRequest) returns (Snapshot);
   rpc RegisterCharacters(SelectionRequest) returns (Snapshot);
   rpc Ready(GameRequest) returns (Snapshot);
@@ -110,4 +111,9 @@ message PresentationEvent {
   Position from = 19;
   Position to = 20;
   Position direction = 21;
+}
+
+message TestGameRequest {
+  repeated string left_definition_ids = 1;
+  repeated string right_definition_ids = 2;
 }
